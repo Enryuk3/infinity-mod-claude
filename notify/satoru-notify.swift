@@ -44,6 +44,8 @@ struct Session {
   let id: String
   let state: String
   let host: String?
+  // The app the conversation runs in: Claude, or the terminal of a CLI one
+  let app: String
   let line: String?
   let band: URL
   let bandModified: Date
@@ -147,7 +149,7 @@ final class Balloon: NSView {
 
 /**
  * Shows the band of the most relevant open conversation: an unseen finish, else one working, else the latest.
- * Hidden while Claude is in front.
+ * Hidden while an app one of them runs in is in front.
  */
 @MainActor
 final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
@@ -161,7 +163,8 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
   var shown: Session?
   var lastSeen = Date()
   var latestDone: Session?
-  // Done until the next prompt; seen once Claude has been in front
+  var sessions: [Session] = []
+  // Done until the next prompt; seen once its app has been in front
   var doneNow = Set<String>()
   var doneSeen = Set<String>()
   var doneSince: [String: Date] = [:]
@@ -196,9 +199,9 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let workspace = NSWorkspace.shared.notificationCenter
     workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
       let front = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-      MainActor.assumeIsolated { self?.show(isClaudeInFront: front?.bundleIdentifier == CLAUDE_APP) }
+      MainActor.assumeIsolated { self?.show(front: front?.bundleIdentifier) }
     }
-    show(isClaudeInFront: isClaudeInFront())
+    show(front: frontApp())
 
     Task { [weak self] in
       while let self {
@@ -218,11 +221,26 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     panel.hasShadow = false
   }
 
-  func isClaudeInFront() -> Bool { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == CLAUDE_APP }
+  func frontApp() -> String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
 
-  func show(isClaudeInFront: Bool) {
-    if isClaudeInFront { doneSeen.formUnion(doneNow) }
-    if isClaudeInFront || isHiddenByYou {
+  /** The apps the open conversations run in; Claude's before the first poll. */
+  func hostApps() -> Set<String> { sessions.isEmpty ? [CLAUDE_APP] : Set(sessions.map(\.app)) }
+
+  func isHostInFront(_ front: String? = nil) -> Bool {
+    guard let front = front ?? frontApp() else { return false }
+    return hostApps().contains(front)
+  }
+
+  /** A finish is seen once the app it ran in has been in front. */
+  func markSeen(in front: String?) {
+    guard let front else { return }
+    doneSeen.formUnion(sessions.filter { $0.app == front && doneNow.contains($0.id) }.map(\.id))
+  }
+
+  func show(front: String?) {
+    let isInFront = isHostInFront(front)
+    markSeen(in: front)
+    if isInFront || isHiddenByYou {
       panel.orderOut(nil)
       hideBubble()
     } else {
@@ -253,7 +271,7 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     let now = Date()
     let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
     let modified = { (url: URL) in try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
-    let sessions: [Session] = files.filter { $0.pathExtension == "json" }.compactMap { url in
+    sessions = files.filter { $0.pathExtension == "json" }.compactMap { url in
       let band = url.deletingPathExtension().appendingPathExtension("svg")
       guard let written = modified(url), now.timeIntervalSince(written) < STALE_SECONDS,
             let bandModified = modified(band),
@@ -263,7 +281,7 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
       return Session(
         id: url.lastPathComponent, state: state, host: json["host"] as? String,
-        line: json["line"] as? String, band: band, bandModified: bandModified
+        app: json["app"] as? String ?? CLAUDE_APP, line: json["line"] as? String, band: band, bandModified: bandModified
       )
     }
     if sessions.isEmpty {
@@ -278,7 +296,7 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     doneSeen.formIntersection(doneNow)
     doneSince = doneSince.filter { doneNow.contains($0.key) }
     for session in finished where doneSince[session.id] == nil { doneSince[session.id] = now }
-    if isClaudeInFront() { doneSeen.formUnion(doneNow) }
+    markSeen(in: frontApp())
     latestDone = finished.filter { !doneSeen.contains($0.id) }.max { doneSince[$0.id]! < doneSince[$1.id]! }
 
     let newest = { (a: Session, b: Session) in a.bandModified < b.bandModified }
@@ -316,7 +334,7 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     next.contentView = balloon
     bubble = next
     placeBalloon()
-    if !isClaudeInFront() { next.orderFrontRegardless() }
+    if !isHostInFront() { next.orderFrontRegardless() }
   }
 
   /** Keeps the balloon on screen, its tail still pointing at him. */
@@ -338,13 +356,15 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     bubbleFor = nil
   }
 
-  /** Opens the latest finished conversation, else the shown one, else Claude. */
+  /** Opens the latest finished conversation, else the shown one, in its app; Claude when there is none. */
   func open() {
-    if let host = (latestDone ?? shown)?.host, let url = URL(string: "claude://code/continue?session=\(host)") {
+    let target = latestDone ?? shown
+    let bundle = target?.app ?? CLAUDE_APP
+    if bundle == CLAUDE_APP, let host = target?.host, let url = URL(string: "claude://code/continue?session=\(host)") {
       NSWorkspace.shared.open(url)
       return
     }
-    guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: CLAUDE_APP) else { return }
+    guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return }
     NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
   }
 
@@ -355,7 +375,7 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
   func setHidden(_ isHidden: Bool) {
     isHiddenByYou = isHidden
     UserDefaults.standard.set(isHidden, forKey: DESK_HIDDEN_KEY)
-    show(isClaudeInFront: isClaudeInFront())
+    show(front: frontApp())
   }
 
   func keepOrigin() {
