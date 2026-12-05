@@ -33,9 +33,9 @@ const ALONE: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_secs(1);
 // How often the window in front is checked, between polls too
 const TICK: Duration = Duration::from_millis(250);
-// The band is 66 × 30 pixels of 4 px plus a 24 px word line
+// Gojo alone: 48 × 30 pixels of 4 px plus a 24 px word line
 const DESK_ZOOM: f64 = 0.75;
-const DESK_W: f64 = 66.0 * 4.0 * DESK_ZOOM;
+const DESK_W: f64 = 48.0 * 4.0 * DESK_ZOOM;
 const DESK_H: f64 = (30.0 * 4.0 + 24.0) * DESK_ZOOM;
 const HEAD_X: f64 = 16.0 * 4.0 * DESK_ZOOM;
 const BUBBLE_TAIL_X: f64 = 18.0;

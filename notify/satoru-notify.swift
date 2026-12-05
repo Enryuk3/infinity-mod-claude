@@ -26,9 +26,9 @@ func parse() -> Options {
 let STALE_SECONDS = 12.0
 // Quits after this long with no open conversation
 let ALONE_SECONDS = 20.0
-// The band is 66 × 30 pixels of 4 px plus a 24 px word line
+// Gojo alone: 48 × 30 pixels of 4 px plus a 24 px word line
 let DESK_ZOOM: CGFloat = 0.75
-let DESK_SIZE = NSSize(width: 66 * 4 * DESK_ZOOM, height: (30 * 4 + 24) * DESK_ZOOM)
+let DESK_SIZE = NSSize(width: 48 * 4 * DESK_ZOOM, height: (30 * 4 + 24) * DESK_ZOOM)
 let HEAD_X: CGFloat = 16 * 4 * DESK_ZOOM
 let BUBBLE_TAIL: CGFloat = 10
 let BUBBLE_TAIL_X: CGFloat = 18

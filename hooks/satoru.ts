@@ -733,6 +733,10 @@ type Layers = { under: Int32Array; over: Int32Array; sprites: Sprite[]; isVoidFu
  * `reach` is how far the void opens: the band's own corners, or further where the drawing goes on past the band.
  * `isCompact` draws the terminal's shorter Gojo, Yuji and Megumi.
  */
+// While drawing the desktop Satoru: Gojo and his marks alone, standing in his corner; the void, Infinity's ring, the
+// techniques and the walk out to fight them are the bands' own
+let isBare = false
+
 function paintBand(W: number, H: number, now: number, reach = Math.hypot(W, H), isCompact = false): Layers {
   const under = new Int32Array(W * H).fill(-1)
   const over = new Int32Array(W * H).fill(-1)
@@ -755,7 +759,7 @@ function paintBand(W: number, H: number, now: number, reach = Math.hypot(W, H), 
   const gap = 2 * mark
   const groundY = H
   // Satoru sits in its corner; to fight it walks out to where Red fits on its left, and back once it's over
-  const stance = stanceAt(now)
+  const stance = isBare ? { progress: 0, isMoving: false } : stanceAt(now)
   if (stance.isMoving) pose.legStep = Math.floor(now / 110) % 2 === 0 ? 0 : 1
   const home = Math.round((CORNER_X + (FIGHT_X - CORNER_X) * stance.progress) * u)
   const originX = home
@@ -765,12 +769,13 @@ function paintBand(W: number, H: number, now: number, reach = Math.hypot(W, H), 
   // The face, where the void opens from and Infinity turns around
   const centerY = originY + (isCompact ? GOJO_COMPACT.indexOf(14) : 14) * scale
 
-  const isVoidFull = voidBackdrop(canvas, now, centerX, centerY, u, reach)
-  // Satoru sits near the left edge: the ring stays inside the band
-  infinityRing(canvas, now, centerX, centerY, Math.min(spriteW * 0.8, centerX - 1), H / 2 - 0.5)
-
-  // Behind Satoru: Red's waves and the spheres pass behind him on their way to the hand
-  techniques(canvas, now, originX, originX + spriteW, u)
+  const isVoidFull = !isBare && voidBackdrop(canvas, now, centerX, centerY, u, reach)
+  if (!isBare) {
+    // Satoru sits near the left edge: the ring stays inside the band
+    infinityRing(canvas, now, centerX, centerY, Math.min(spriteW * 0.8, centerX - 1), H / 2 - 0.5)
+    // Behind Satoru: Red's waves and the spheres pass behind him on their way to the hand
+    techniques(canvas, now, originX, originX + spriteW, u)
+  }
 
   const sprites: Sprite[] = [
     {
@@ -1054,7 +1059,7 @@ export function bandSvg(W: number, H: number): { source: string; playMs: number;
   // scene costs little more than the frames that actually change
   // Ids of this drawing only, so two of them on one page never borrow each other's
   const tag = start.toString(36)
-  const beyond = voidBeyond(W, H, start, first.voidAt, tag)
+  const beyond = isBare ? '' : voidBeyond(W, H, start, first.voidAt, tag)
   const budget = SVG_BUDGET - beyond.length
   let defs: string[] = []
   let sprites = new Map<string, string>()
@@ -1146,17 +1151,17 @@ export function bandSvg(W: number, H: number): { source: string; playMs: number;
   return { source, playMs: onceTotal + loopTotal, redrawAt: blindfoldBackAt(), height }
 }
 
-// The desktop Satoru: the band cut down to Gojo and the Blue or Red he holds while writing or reading, out to the
-// sparkles around it; the word goes under his feet, on a line of its own
-const DESK_COLUMNS = 66
+// The desktop Satoru: Gojo alone, out to the sparkles and marks beside his head; the word goes under his feet, on a
+// line of its own
+const DESK_COLUMNS = 48
 const DESK_ROWS = 30
 const DESK_WORD_PX = 16
 const DESK_WORD_LINE_PX = 24
 
 /**
- * The band for the desktop Satoru, outside Claude: the same drawing, narrower, without Yuji and Megumi (they need the
- * band's width and come rarely) nor the other conversations' pips, its word under his feet, outlined to read on any
- * wallpaper. It leaves the band's lookahead as it found it, so drawing one never moves the other.
+ * The band for the desktop Satoru, outside Claude: Gojo and what he is up to (his pose, the sparkles, the ? and the ✓),
+ * without the techniques, the void, Yuji and Megumi nor the other conversations' pips, which the bands show; its word
+ * under his feet, outlined to read on any wallpaper. It leaves the band's lookahead as it found it, so drawing one never moves the other.
  */
 export function deskSvg(): { source: string; redrawAt: number | null } {
   const kept = ahead
@@ -1164,7 +1169,14 @@ export function deskSvg(): { source: string; redrawAt: number | null } {
   satoru.others = []
   satoru.crew = []
   satoru.word = ''
-  const { source, redrawAt, height } = bandSvg(DESK_COLUMNS, DESK_ROWS)
+  isBare = true
+  const { source, redrawAt, height } = (() => {
+    try {
+      return bandSvg(DESK_COLUMNS, DESK_ROWS)
+    } finally {
+      isBare = false
+    }
+  })()
   satoru.others = others
   satoru.crew = crew
   satoru.word = word
