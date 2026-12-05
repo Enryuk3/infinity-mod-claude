@@ -164,6 +164,8 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
   var lastSeen = Date()
   var latestDone: Session?
   var sessions: [Session] = []
+  // The apps the open conversations run in; Claude's before the first poll, and kept while none is open
+  var hostApps: Set<String> = [CLAUDE_APP]
   // Done until the next prompt; seen once its app has been in front
   var doneNow = Set<String>()
   var doneSeen = Set<String>()
@@ -223,12 +225,9 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
 
   func frontApp() -> String? { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
 
-  /** The apps the open conversations run in; Claude's before the first poll. */
-  func hostApps() -> Set<String> { sessions.isEmpty ? [CLAUDE_APP] : Set(sessions.map(\.app)) }
-
   func isHostInFront(_ front: String? = nil) -> Bool {
     guard let front = front ?? frontApp() else { return false }
-    return hostApps().contains(front)
+    return hostApps.contains(front)
   }
 
   /** A finish is seen once the app it ran in has been in front. */
@@ -289,6 +288,12 @@ final class Desk: NSObject, NSApplicationDelegate, WKNavigationDelegate {
       return
     }
     lastSeen = now
+    // A conversation opening in another app must hide him there too, not only on the next switch of app
+    let apps = Set(sessions.map(\.app))
+    if apps != hostApps {
+      hostApps = apps
+      show(front: frontApp())
+    }
 
     let finished = sessions.filter { $0.state == "done" }
     doneNow = Set(finished.map(\.id))
