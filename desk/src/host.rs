@@ -47,7 +47,9 @@ pub fn print_host() -> i32 {
 }
 
 fn host_window() -> Option<HWND> {
-    console_window().or_else(ancestor_window)
+    // Launched from WSL, this process's real Windows parent is WSL's own plumbing, not the terminal: neither finds
+    // anything there. The window in front right now, at the moment the conversation starts, stands in for it.
+    console_window().or_else(ancestor_window).or_else(front_window)
 }
 
 /// The window of the console this process shares with the conversation, if it is a real one.
