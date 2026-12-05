@@ -10,9 +10,8 @@ import type { Mood, SessionState } from './satoru'
 // Everything lives in the band above the prompt: Satoru, the techniques to its right, the domain behind
 const BAND_RASTER = 'satoru'
 // In the terminal: rows of half blocks, two pixels each, sized to the terminal's own Gojo, his body whole and his head
-// shorter; a terminal too short for them (the band gets at most half of it) falls back to 8, Gojo at half size
+// shorter, the word painted in its corner; a terminal too short for them (the band gets at most half of it) has none
 const BAND_ROWS = COMPACT_ROWS
-const SHORT_BAND_ROWS = 8
 // On the desktop the band is pixels, not cells: tall enough for the whole sprite, wide enough for Murasaki's flight
 const DESKTOP_COLUMNS = 192
 const DESKTOP_ROWS = 30
@@ -109,11 +108,6 @@ function stopDesktop() {
   isDesktopShown = false
 }
 
-/** The terminal draws the word as text under the pixels, which a blit doesn't reach: a new word draws the band again. */
-function redrawWord($: $) {
-  if (band.columns > 0) $.ui.invalidate('ui.render')
-}
-
 function stopBand() {
   bandLoop?.cancel()
   bandLoop = undefined
@@ -145,7 +139,6 @@ function feel($: $, mood: Mood, ms?: number) {
       const next = scene.isWorking ? 'thinking' : 'idle'
       if (satoru.mood !== next) {
         satoru.word = wordFor(next, satoru.word)
-        redrawWord($)
         redrawDesktop($)
       }
       satoru.mood = next
@@ -153,7 +146,6 @@ function feel($: $, mood: Mood, ms?: number) {
   }
   if (hasChanged) {
     satoru.word = wordFor(mood, satoru.word)
-    redrawWord($)
     redrawDesktop($)
   }
 }
@@ -722,19 +714,17 @@ export const register: Register = on => {
     }
     // Only the terminal and the desktop draw pixels, so the other surfaces keep theirs
     if (e.surface !== 'terminal') return next(e)
-    const { Box, Raster, Text } = $.ui.resolve(e)
+    if (e.props.maxRows < BAND_ROWS) {
+      stopBand()
+      return next(e)
+    }
+    const { Raster } = $.ui.resolve(e)
     const columns = Math.max(40, Math.min(160, e.props.bodyColumns))
-    // The word takes a row of its own under the band
-    const rows = e.props.maxRows > BAND_ROWS ? BAND_ROWS : SHORT_BAND_ROWS
+    const rows = BAND_ROWS
     if (columns !== band.columns || rows !== band.rows || e.requestId !== band.requestId) stopBand()
     band = { requestId: e.requestId, columns, rows }
     animateBand($)
 
-    return (
-      <Box flexDirection="column">
-        <Raster key={BAND_RASTER} columns={columns} rows={rows} cells={bandFrame(columns, rows)} />
-        {satoru.word ? <Text color="#f0a58a" italic>{`✻ ${satoru.word}`}</Text> : null}
-      </Box>
-    )
+    return <Raster key={BAND_RASTER} columns={columns} rows={rows} cells={bandFrame(columns, rows)} />
   })
 }

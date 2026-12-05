@@ -875,20 +875,14 @@ function wordText(height: number): string {
 export const COMPACT_ROWS = GOJO_COMPACT.length / 2
 
 /**
- * One frame of the band, `columns` × `rows` cells, as RasterProps['cells']. With room for the terminal's Gojo each
- * half block is a pixel, the whole Gojo where it fits; with less, the band is painted at twice the size and one pixel
- * in four kept.
+ * One frame of the band, `columns` × `rows` cells, as RasterProps['cells']: each half block is a pixel, the whole
+ * Gojo where it fits. The mood's word goes in the bottom right corner, in the frame itself, so it costs no row of its
+ * own and every blit carries it.
  */
 export function bandFrame(columns: number, rows: number): string {
   const W = columns
   const H = rows * 2
-  let buf: Int32Array
-  if (rows >= COMPACT_ROWS) buf = flatten(paintBand(W, H, Date.now(), undefined, H < SPRITE_H), W, H)
-  else {
-    const full = flatten(paintBand(W * 2, rows * 4, Date.now()), W * 2, rows * 4)
-    buf = new Int32Array(W * H)
-    for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) buf[y * W + x] = full[y * 2 * W * 2 + x * 2]!
-  }
+  const buf = flatten(paintBand(W, H, Date.now(), undefined, H < SPRITE_H), W, H)
   const words = new Uint32Array(columns * rows * 3)
   for (let row = 0; row < rows; row += 1) {
     for (let x = 0; x < W; x += 1) {
@@ -901,6 +895,15 @@ export function bandFrame(columns: number, rows: number): string {
       else words.set([0x2580, top, bottom], w)
     }
   }
+  const word = satoru.word ? Array.from(`✻ ${satoru.word}`).slice(0, Math.floor(columns / 2)) : []
+  const last = rows - 1
+  word.forEach((char, i) => {
+    const x = columns - 1 - word.length + i
+    // The letters sit on the sky behind them, so they read over the void as over the plain band
+    const under = buf[(last * 2 + 1) * W + x]!
+    const sky = under < 0 ? buf[last * 2 * W + x]! : under
+    words.set([char.codePointAt(0)!, PALE, sky < 0 ? DEFAULT : sky], (last * W + x) * 3)
+  })
 
   return toBase64(new Uint8Array(words.buffer))
 }
