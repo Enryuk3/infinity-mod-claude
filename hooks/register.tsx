@@ -165,7 +165,18 @@ const moodOf = (tool: string): Mood =>
 const HOST_SESSION = /^local_[A-Za-z0-9-]{1,64}$/
 let hostSession: string | null | undefined
 const CLAUDE_APP = 'com.anthropic.claudefordesktop'
+// The app this conversation runs in: macOS hands it to every process it launches, so the CLI gets its terminal's
+// (EnryuTerm, iTerm, Ghostty…) and the desktop app its own. Claude's where it isn't set
+const BUNDLE_ID = /^[A-Za-z0-9.-]{1,255}$/
+let hostApp: string | null | undefined
 let isMac: boolean | undefined
+let isWindows: boolean | undefined
+
+// The desktop Satoru on Windows, built from desk/ (Rust) and shipped in the plugin: Windows has no compiler to build
+// it on the spot as macOS does with swiftc. It also stands in for what Windows lacks: printenv, rm, nohup
+const DESK_EXE = 'windows/satoru-desk.exe'
+let deskExe: Promise<string | null> | undefined
+let windowsHost: Promise<{ app: string | null; host: string | null }> | undefined
 
 // The desktop Satoru is compiled from its Swift source the first time a session starts on macOS and kept in bin/, out
 // of git. Until it is built, or without swiftc, there is none
@@ -242,18 +253,88 @@ async function play($: $, clip: AudioClip, gain = 1) {
   if (played.exitCode !== 0) throw new Error(played.stderr.trim() || `ffplay salió con ${played.exitCode}`)
 }
 
-/** Whether the Claude app is the one in front: then you see it finish, and a notification only gets in the way. */
-async function isClaudeInFront($: $) {
+async function onWindows($: $) {
+  isWindows ??= (await $.session.machine().catch(() => undefined))?.sysname === 'Windows_NT'
+
+  return isWindows
+}
+
+/** The Windows desk's path, where this is Windows and the plugin ships it; null elsewhere. */
+function windowsDesk($: $) {
+  deskExe ??= (async () => {
+    if (!(await onWindows($))) return null
+    const exe = `${$.plugin.root}/${DESK_EXE}`
+
+    return (await $.fs.stat(exe).catch(() => undefined)) ? exe : null
+  })().catch(() => null)
+
+  return deskExe
+}
+
+/** The window this conversation runs in and the Claude app's id for it, as the Windows desk finds them. */
+function hostOnWindows($: $) {
+  windowsHost ??= (async () => {
+    const exe = await windowsDesk($)
+    const none = { app: null, host: null }
+    if (!exe) return none
+    const printed = await $.process.run([exe, 'host'])
+    const json = JSON.parse(printed.stdout.trim() || '{}') as { app?: unknown; host?: unknown }
+    const text = (value: unknown) => (typeof value === 'string' ? value : null)
+
+    return { app: text(json.app), host: text(json.host) }
+  })().catch(() => ({ app: null, host: null }))
+
+  return windowsHost
+}
+
+/** Removes files, never a folder: rm -f, or the Windows desk where there is no rm. */
+async function removeFiles($: $, paths: string[]) {
+  const exe = await windowsDesk($)
+  if (exe) return $.process.run([exe, 'rm', ...paths])
+  if (await onWindows($)) return
+  return $.process.run(['rm', '-f', ...paths])
+}
+
+/** Whether something can tell that this conversation's app is in front: macOS, or Windows with its desk. */
+async function tellsFront($: $) {
+  return (await onMac($)) || (await windowsDesk($)) !== null
+}
+
+async function hostAppId($: $) {
+  if (hostApp !== undefined) return hostApp
+  if (await onWindows($)) {
+    hostApp = (await hostOnWindows($)).app
+    return hostApp
+  }
+  const printed = await $.process.run(['printenv', '__CFBundleIdentifier']).catch(() => undefined)
+  const id = printed?.stdout.trim() ?? ''
+  hostApp = BUNDLE_ID.test(id) ? id : CLAUDE_APP
+
+  return hostApp
+}
+
+/** Whether the app this conversation runs in is in front: then you see it finish, and a notification only gets in the way. */
+async function isHostInFront($: $) {
+  const exe = await windowsDesk($)
+  if (exe) {
+    const app = await hostAppId($)
+    return app !== null && (await $.process.run([exe, 'front', app])).exitCode === 0
+  }
   const front = await $.process.run(['lsappinfo', 'front']).catch(() => undefined)
   const asn = front?.stdout.trim()
   if (!asn) return false
   const info = await $.process.run(['lsappinfo', 'info', '-only', 'bundleid', asn]).catch(() => undefined)
 
-  return info?.stdout.includes(`"${CLAUDE_APP}"`) ?? false
+  return info?.stdout.includes(`"${await hostAppId($)}"`) ?? false
 }
 
 async function hostSessionId($: $) {
   if (hostSession !== undefined) return hostSession
+  if (await onWindows($)) {
+    const id = (await hostOnWindows($)).host ?? ''
+    hostSession = HOST_SESSION.test(id) ? id : null
+    return hostSession
+  }
   const printed = await $.process.run(['printenv', 'CLAUDE_CODE_HOST_SESSION_ID']).catch(() => undefined)
   const id = printed?.stdout.trim() ?? ''
   hostSession = HOST_SESSION.test(id) ? id : null
@@ -263,7 +344,7 @@ async function hostSessionId($: $) {
 
 /** A notification where no desktop Satoru says it (Linux, WSL): the engine raises it, or a toast where it cannot. */
 async function notifyDone($: $, line: string) {
-  if (await onMac($)) return
+  if (await tellsFront($)) return
   const sent = await $.ui.notify(line, { title: '∞ Satoru' }).catch(() => undefined)
   if (!sent?.isSent) $.ui.toast(`∞ ${line}`)
 }
@@ -299,8 +380,8 @@ async function announceDone($: $) {
   const lines = scene.isDomain ? DOMAIN_DONE_LINES : DONE_LINES
   const line = lines[Math.floor(Math.random() * lines.length)]!
   const tookMs = Date.now() - turnStartedAt
-  const isHeard = (await onMac($))
-    ? tookMs >= SPEAK_AFTER_MS && !(await isClaudeInFront($).catch(() => false))
+  const isHeard = (await tellsFront($))
+    ? tookMs >= SPEAK_AFTER_MS && !(await isHostInFront($).catch(() => false))
     : tookMs >= SPEAK_BLIND_AFTER_MS
   if (isHeard) void sayDone($, line).catch(() => {})
   // The desktop Satoru reads it from this conversation's state and says it above him
@@ -321,6 +402,13 @@ const sessionsDir = ($: $) => `${$.plugin.root}/../.infinity-sessions`
  * first one's lock and leaves, and the last one standing quits once no conversation is left.
  */
 async function launchDesk($: $) {
+  const exe = await windowsDesk($)
+  // It starts the desk on its own and returns: the desk must not hold this call open
+  if (exe) {
+    await $.process.run([exe, 'launch', '-watch', sessionsDir($)])
+    return
+  }
+  if (!(await onMac($))) return
   const binary = await satoruNotify($)
   if (!binary) return
   // sh hands "$@" over untouched: nothing of the paths is parsed by the shell
@@ -357,17 +445,18 @@ async function beat($: $, state: SessionState | 'ended' = myState()) {
   if (!sessionFile) sessionFile = `${await $.session.id()}.json`
   // $.fs writes but doesn't remove: rm -f on named files, never a folder
   if (state === 'ended') {
-    await $.process.run(['rm', '-f', `${dir}/${sessionFile}`, `${dir}/${deskFile()}`])
+    await removeFiles($, [`${dir}/${sessionFile}`, `${dir}/${deskFile()}`])
     return
   }
-  // The host id lets the desktop Satoru open, clicked, the conversation that finished; the line is what he says
+  // The host id lets the desktop Satoru open, clicked, the conversation that finished, and the app brings back the
+  // terminal a CLI one runs in; the line is what he says
   // above him then
   const said = state === 'done' && doneLine ? { line: doneLine } : {}
-  await $.fs.write(`${dir}/${sessionFile}`, JSON.stringify({ state, host: await hostSessionId($), ...said }))
+  await $.fs.write(`${dir}/${sessionFile}`, JSON.stringify({ state, host: await hostSessionId($), app: await hostAppId($), ...said }))
   const now = Date.now()
   const entries = await $.fs.list(dir)
   const forgotten = entries.filter(f => f.kind === 'file' && /\.(json|svg)$/.test(f.name) && now - f.mtimeMs > FORGET_MS)
-  if (forgotten.length > 0) void $.process.run(['rm', '-f', ...forgotten.map(f => `${dir}/${f.name}`)]).catch(() => {})
+  if (forgotten.length > 0) void removeFiles($, forgotten.map(f => `${dir}/${f.name}`)).catch(() => {})
   const fresh = entries.filter(f => f.kind === 'file' && f.name.endsWith('.json') && f.name !== sessionFile && now - f.mtimeMs < STALE_MS)
   const states = await Promise.all(
     fresh.map(f => $.fs.read(`${dir}/${f.name}`).then(text => (JSON.parse(String(text)) as { state?: unknown }).state).catch(() => undefined)),
@@ -467,7 +556,7 @@ export const register: Register = on => {
     // The first beat names this conversation's files; the desktop Satoru's band goes beside them
     void beat($).then(() => redrawDesk($)).catch(() => {})
     void checkContext($).catch(() => {})
-    void onMac($).then(isOnMac => isOnMac && launchDesk($)).catch(() => {})
+    void launchDesk($).catch(() => {})
 
     return next(e)
   })

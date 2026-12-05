@@ -1,0 +1,28 @@
+# Builds the Windows desk (desk/, Rust) and commits it as windows/satoru-desk.exe, the file the mod launches.
+# Windows has no compiler to build it on the user's machine, as macOS does with swiftc: it ships built.
+name: desk
+
+on:
+  workflow_dispatch:
+  push:
+    paths: ['desk/**']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --manifest-path desk/Cargo.toml
+      - name: Commit the exe
+        shell: bash
+        run: |
+          mkdir -p windows
+          cp desk/target/release/satoru-desk.exe windows/satoru-desk.exe
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add windows/satoru-desk.exe
+          git diff --cached --quiet || (git commit -m "build(desk): windows satoru-desk.exe" && git push)
