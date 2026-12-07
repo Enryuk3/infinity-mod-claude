@@ -313,6 +313,18 @@ async function tellsFront($: $) {
   return (await onMac($)) || (await windowsDesk($)) !== null
 }
 
+/**
+ * On WSL, the window captured as this conversation's lives or dies by the instant it was taken: console_window and
+ * ancestor_window don't cross into Windows, so host_window falls back to whatever is in front right then. A prompt
+ * just submitted is the one moment that's reliably the terminal, so each turn re-takes the snapshot instead of
+ * trusting whichever window happened to be in front when the session first asked, often at startup.
+ */
+async function reanchorHostOnWSL($: $) {
+  if (!(await onWSL($))) return
+  hostApp = undefined
+  windowsHost = undefined
+}
+
 async function hostAppId($: $) {
   if (hostApp !== undefined) return hostApp
   // The window handle hostOnWindows reads needs no env var crossing into the exe, so WSL takes it too
@@ -419,9 +431,17 @@ const sessionsDir = ($: $) => `${$.plugin.root}/../.infinity-sessions`
  */
 async function launchDesk($: $) {
   const exe = await windowsDesk($)
-  // It starts the desk on its own and returns: the desk must not hold this call open
   if (exe) {
-    await $.process.run([exe, 'launch', '-watch', await exePath($, sessionsDir($))])
+    const dir = await exePath($, sessionsDir($))
+    // host::launch's own detach dies within seconds across the WSL/Windows boundary: some job tied to the interop
+    // call it came from closes once that call returns, and the child goes with it even with CREATE_BREAKAWAY_FROM_JOB.
+    // Backgrounding "run" from the WSL side instead (as the mac binary already is below) outlives that call fine
+    if (await onWSL($)) {
+      await $.process.run(['sh', '-c', 'nohup "$@" >/dev/null 2>&1 &', 'sh', exe, 'run', '-watch', dir])
+      return
+    }
+    // It starts the desk on its own and returns: the desk must not hold this call open
+    await $.process.run([exe, 'launch', '-watch', dir])
     return
   }
   if (!(await onMac($))) return
@@ -618,6 +638,7 @@ export const register: Register = on => {
     hasWritten = false
     turnStartedAt = Date.now()
     feel($, 'thinking')
+    await reanchorHostOnWSL($)
     void beat($).catch(() => {})
 
     return next(e)
