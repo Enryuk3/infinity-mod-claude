@@ -163,6 +163,7 @@ const BUNDLE_ID = /^[A-Za-z0-9.-]{1,255}$/
 let hostApp: string | null | undefined
 let isMac: boolean | undefined
 let isWindows: boolean | undefined
+let isWSL: boolean | undefined
 
 // The desktop Satoru on Windows, built from desk/ (Rust) and shipped in the plugin: Windows has no compiler to build
 // it on the spot as macOS does with swiftc. It also stands in for what Windows lacks: printenv, rm, nohup
@@ -251,10 +252,31 @@ async function onWindows($: $) {
   return isWindows
 }
 
-/** The Windows desk's path, where this is Windows and the plugin ships it; null elsewhere. */
+/** WSL: a Linux kernel, but the exe (and the desktop it draws on) are the real Windows underneath it. */
+async function onWSL($: $) {
+  if (isWSL !== undefined) return isWSL
+  const machine = await $.session.machine().catch(() => undefined)
+  isWSL = machine?.sysname === 'Linux' && /microsoft/i.test(machine.release)
+
+  return isWSL
+}
+
+/**
+ * A path the exe can open. On native Windows it already can; from WSL it needs its Windows form, since the exe
+ * is a real Windows process and /home/… means nothing to it.
+ */
+async function exePath($: $, path: string) {
+  if (!(await onWSL($))) return path
+  const translated = await $.process.run(['wslpath', '-w', path]).catch(() => undefined)
+  const windowsPath = translated?.stdout.trim()
+
+  return windowsPath || path
+}
+
+/** The desk's path, where Windows or WSL can run it and the plugin ships it; null elsewhere. */
 function windowsDesk($: $) {
   deskExe ??= (async () => {
-    if (!(await onWindows($))) return null
+    if (!(await onWindows($)) && !(await onWSL($))) return null
     const exe = `${$.plugin.root}/${DESK_EXE}`
 
     return (await $.fs.stat(exe).catch(() => undefined)) ? exe : null
@@ -279,12 +301,11 @@ function hostOnWindows($: $) {
   return windowsHost
 }
 
-/** Removes files, never a folder: rm -f, or the Windows desk where there is no rm. */
+/** Removes files, never a folder: rm -f where there is one (WSL included), or the Windows desk where there is none. */
 async function removeFiles($: $, paths: string[]) {
+  if (!(await onWindows($))) return $.process.run(['rm', '-f', ...paths])
   const exe = await windowsDesk($)
   if (exe) return $.process.run([exe, 'rm', ...paths])
-  if (await onWindows($)) return
-  return $.process.run(['rm', '-f', ...paths])
 }
 
 /** Whether something can tell that this conversation's app is in front: macOS, or Windows with its desk. */
@@ -294,7 +315,8 @@ async function tellsFront($: $) {
 
 async function hostAppId($: $) {
   if (hostApp !== undefined) return hostApp
-  if (await onWindows($)) {
+  // The window handle hostOnWindows reads needs no env var crossing into the exe, so WSL takes it too
+  if ((await windowsDesk($)) !== null) {
     hostApp = (await hostOnWindows($)).app
     return hostApp
   }
@@ -322,6 +344,8 @@ async function isHostInFront($: $) {
 
 async function hostSessionId($: $) {
   if (hostSession !== undefined) return hostSession
+  // Deliberately onWindows, not windowsDesk: the exe wouldn't see this process's env across the WSL/Windows
+  // boundary anyway, and WSL already has a real printenv below
   if (await onWindows($)) {
     const id = (await hostOnWindows($)).host ?? ''
     hostSession = HOST_SESSION.test(id) ? id : null
@@ -397,7 +421,7 @@ async function launchDesk($: $) {
   const exe = await windowsDesk($)
   // It starts the desk on its own and returns: the desk must not hold this call open
   if (exe) {
-    await $.process.run([exe, 'launch', '-watch', sessionsDir($)])
+    await $.process.run([exe, 'launch', '-watch', await exePath($, sessionsDir($))])
     return
   }
   if (!(await onMac($))) return
